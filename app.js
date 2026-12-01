@@ -2,7 +2,7 @@
 'use strict';
 
 const KEY = 'hc-data-v1';
-const APP_VERSION = '1.5.1';
+const APP_VERSION = '1.6.0';
 const DOW = ['일', '월', '화', '수', '목', '금', '토'];
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
 const BP_TAGS = ['기상 후', '복용 전', '운동 후', '자기 전', '기타'];
@@ -214,6 +214,7 @@ function dayExStatus(ds) {
   if (!items.length) return log && log.extra && log.extra.length ? 'extra' : 'rest';
   if (done === items.length) return 'full';
   if (done > 0) return 'part';
+  if (log && log.extra && log.extra.length) return 'sub';
   if (log && log.skip) return 'skip';
   if (ds < t) return 'miss';
   return 'plan';
@@ -257,23 +258,29 @@ function medStreak() {
   let n = 0; while (D.medLog[ymd(d)]) { n++; d = addDays(d, -1); }
   return n;
 }
-function weekExCounts(mon) {
-  let planned = 0, full = 0, part = 0;
-  for (let i = 0; i < 7; i++) {
-    const ds = ymd(addDays(mon, i)); const st = dayExStatus(ds);
+/* 쉬는 날 한 운동은 같은 주(또는 같은 기간)에 못 한 계획일을 대신해요. */
+function exCountsFor(dsList) {
+  let planned = 0, full = 0, part = 0, sub = 0, extra = 0;
+  dsList.forEach(ds => {
+    const st = dayExStatus(ds);
     if (st !== 'rest' && st !== 'extra') planned++;
-    if (st === 'full') full++; if (st === 'part') part++;
-  }
-  return { planned, full, part };
+    if (st === 'full') full++; else if (st === 'part') part++; else if (st === 'sub') sub++; else if (st === 'extra') extra++;
+  });
+  const done = Math.min(planned, full + sub + extra);
+  return { planned, full, part, sub, extra, done, makeup: Math.max(0, done - full - sub) };
+}
+function weekExCounts(mon) {
+  const days = []; for (let i = 0; i < 7; i++) days.push(ymd(addDays(mon, i)));
+  return exCountsFor(days);
 }
 function exWeekStreak() {
   let mon = mondayOf(new Date()); let n = 0;
   const c0 = weekExCounts(mon);
-  if (c0.planned && c0.full >= c0.planned) n++;
+  if (c0.planned && c0.done >= c0.planned) n++;
   mon = addDays(mon, -7);
   while (ymd(addDays(mon, 6)) >= D.created) {
     const c = weekExCounts(mon);
-    if (!c.planned || c.full < c.planned) break;
+    if (!c.planned || c.done < c.planned) break;
     n++; mon = addDays(mon, -7);
   }
   return n;
@@ -349,7 +356,7 @@ function viewToday() {
   if (F('medStock')) { const r = medRemaining(); if (r != null && r <= D.settings.med.warnDays) h += '<div class="banner"><span class="t"><b>남은 약 ' + r + '일분</b><span class="sub">처방 갱신을 준비하세요</span></span><a class="ghost-btn" href="#med">수정</a></div>'; }
   if (F('mixStreak')) {
     const ms = medStreak(), mon = mondayOf(now), c = weekExCounts(mon);
-    h += '<div class="row wrap">' + (ms ? '<span class="chip">복용 ' + ms + '일 연속</span>' : '') + (c.planned ? '<span class="chip accent">이번 주 운동 ' + c.full + ' / ' + c.planned + '</span>' : '') + '</div>';
+    h += '<div class="row wrap">' + (ms ? '<span class="chip">복용 ' + ms + '일 연속</span>' : '') + (c.planned ? '<span class="chip accent">이번 주 운동 ' + c.done + ' / ' + c.planned + '</span>' : '') + '</div>';
   }
   if (F('medCheck')) h += medCard();
   h += bpCard();
@@ -531,16 +538,20 @@ function statsWeek() {
   }
   const c = weekExCounts(mon);
   const planned = days.filter(d => planFor(d).length || (exLogFor(d).extra || []).length);
+  let mk1 = c.makeup, mk2 = c.makeup;
   let rows = planned.map((d, i) => {
     const st = dayExStatus(d), items = planFor(d), log = exLogFor(d);
     const doneN = items.filter(it => log.items[it.name] && log.items[it.name].done).length;
-    const lab = { full: '완료', part: doneN + '/' + items.length, skip: '건너뜀', miss: '못 함', plan: d === t ? '오늘' : '예정', extra: '추가 운동' }[st];
-    const col = st === 'full' || st === 'extra' ? 'var(--primary)' : (st === 'part' || st === 'skip' || st === 'miss' ? 'var(--accentText)' : 'var(--sub)');
+    let lab = { full: '완료', part: doneN + '/' + items.length, skip: '건너뜀', miss: '못 함', plan: d === t ? '오늘' : '예정', extra: '추가 운동', sub: '다른 운동 함' }[st];
+    let covered = false;
+    if ((st === 'miss' || st === 'skip') && mk1 > 0) { mk1--; lab = '다른 날 함'; covered = true; }
+    if (st === 'extra' && mk2 > 0) { mk2--; lab = '대체 운동'; }
+    const col = st === 'full' || st === 'extra' || st === 'sub' || covered ? 'var(--primary)' : (st === 'part' || st === 'skip' || st === 'miss' ? 'var(--accentText)' : 'var(--sub)');
     return '<div class="row" style="min-height:48px;' + (i < planned.length - 1 ? 'border-bottom:1px solid var(--line)' : '') + '"><span style="width:1.6rem;font-weight:700">' + DOW[parseYmd(d).getDay()] + '</span><span style="flex:1">' + esc(items.map(x => x.name).concat((log.extra || []).map(x => '+' + x.name)).join(' · ')) + (log.skip ? '<span class="sub small"> · ' + esc(log.skip) + '</span>' : '') + '</span><span style="font-weight:700;color:' + col + '">' + lab + '</span></div>';
   }).join('');
   if (!planned.length) rows = '<div class="empty">이번 주는 계획된 운동이 없어요.</div>';
-  const pct = c.planned ? Math.round(c.full / c.planned * 100) : 0;
-  h += card('<div class="row-between"><span class="card-title">운동</span><span class="sub">' + (F('exRate') ? '계획 대비' : '') + '</span></div>' + (F('exRate') && c.planned ? '<div class="row" style="align-items:baseline;gap:8px"><span class="stat-num">' + c.full + ' / ' + c.planned + '회</span>' + (c.part ? '<span class="sub">부분 ' + c.part + '회</span>' : '') + '</div><div class="bar"><div style="width:' + pct + '%"></div></div>' : '') + '<div>' + rows + '</div>');
+  const pct = c.planned ? Math.round(c.done / c.planned * 100) : 0;
+  h += card('<div class="row-between"><span class="card-title">운동</span><span class="sub">' + (F('exRate') ? '계획 대비' : '') + '</span></div>' + (F('exRate') && c.planned ? '<div class="row" style="align-items:baseline;gap:8px"><span class="stat-num">' + c.done + ' / ' + c.planned + '회</span>' + (c.makeup ? '<span class="sub">쉬는 날 대체 ' + c.makeup + '회</span>' : '') + (c.part ? '<span class="sub">부분 ' + c.part + '회</span>' : '') + '</div><div class="bar"><div style="width:' + pct + '%"></div></div>' : '') + '<div>' + rows + '</div>');
   const rs = bpInRange(days[0], days[6]);
   const am = avgOf(rs.filter(r => slotOf(r) === 'am')), pm = avgOf(rs.filter(r => slotOf(r) === 'pm'));
   const series = s => days.map(d => { const a = avgOf(rs.filter(r => r.ts.slice(0, 10) === d && slotOf(r) === s)); return a ? Math.round(a.s) : null; });
@@ -555,19 +566,19 @@ function statsMonth() {
   let cal = ['월', '화', '수', '목', '금', '토', '일'].map(x => '<span class="h">' + x + '</span>').join('');
   const lead = (first.getDay() + 6) % 7;
   for (let i = 0; i < lead; i++) cal += '<span></span>';
-  let medDays = 0, elapsed = 0, exFull = 0, exPlanned = 0;
+  let medDays = 0, elapsed = 0; const monthDays = [];
   for (let n = 1; n <= last.getDate(); n++) {
     const ds = ymd(new Date(first.getFullYear(), first.getMonth(), n));
     const st = dayExStatus(ds), med = !!D.medLog[ds];
     if (ds <= t && ds >= D.created) { elapsed++; if (med) medDays++; }
-    if (st !== 'rest' && st !== 'extra' && ds <= t) exPlanned++;
-    if (st === 'full') exFull++;
+    if (ds <= t) monthDays.push(ds);
     let cls = st === 'rest' ? (ds > t ? 'future' : '') : (st === 'plan' && ds > t ? 'plan' : st);
     if (st === 'extra') cls = 'full';
     cal += '<span class="cell ' + cls + (med ? ' med' : '') + (ds === t ? ' today' : '') + '">' + n + '<i></i></span>';
   }
+  const mc = exCountsFor(monthDays), exFull = mc.done, exPlanned = mc.planned;
   h += card('<span class="card-title">한눈에 보기</span><div class="cal">' + cal + '</div><div class="legend"><span><i class="lg-sq" style="background:var(--primary)"></i>운동 완료</span><span><i class="lg-sq" style="border:2px solid var(--primary);background:var(--soft)"></i>일부</span><span><i class="lg-sq" style="border:2px solid var(--accentText)"></i>못 함</span>' + (F('medCheck') ? '<span><i class="lg-sq" style="width:6px;height:6px;border-radius:3px;background:var(--text)"></i>약 복용</span>' : '') + '</div>');
-  h += '<div class="grid2">' + (F('medCheck') ? '<div class="stat-box plain"><span class="sub">복용률</span><span class="stat-num">' + (elapsed ? Math.round(medDays / elapsed * 100) + '%' : '–') + '</span><span class="sub small">' + medDays + ' / ' + elapsed + '일</span></div>' : '') + '<div class="stat-box plain"><span class="sub">운동 달성</span><span class="stat-num">' + exFull + ' / ' + exPlanned + '회</span><span class="sub small">지난 계획일 기준</span></div></div>';
+  h += '<div class="grid2">' + (F('medCheck') ? '<div class="stat-box plain"><span class="sub">복용률</span><span class="stat-num">' + (elapsed ? Math.round(medDays / elapsed * 100) + '%' : '–') + '</span><span class="sub small">' + medDays + ' / ' + elapsed + '일</span></div>' : '') + '<div class="stat-box plain"><span class="sub">운동 달성</span><span class="stat-num">' + exFull + ' / ' + exPlanned + '회</span><span class="sub small">' + (mc.makeup ? '쉬는 날 대체 ' + mc.makeup + '회 포함' : '지난 계획일 기준') + '</span></div></div>';
   // 12주 추이
   const endMon = mondayOf(last > new Date() ? new Date() : last);
   const weeks = []; for (let i = 11; i >= 0; i--) weeks.push(addDays(endMon, -7 * i));
@@ -749,7 +760,7 @@ function modalHtml() {
     inner += '<div class="field">기록 단위<div class="seg" role="group" aria-label="기록 단위">' + [['min', '시간(분)'], ['sec', '버티기(초)'], ['reps', '횟수(회)']].map(u => '<button type="button" class="' + (f.metric === u[0] ? 'on' : '') + '" aria-pressed="' + (f.metric === u[0]) + '" data-act="exMetric" data-arg="' + u[0] + '">' + u[1] + '</button>').join('') + '</div></div>';
     if (f.metric === 'min') inner += '<div class="grid2"><label class="field">운동 시간 (분)<input class="inp num-mid" type="number" inputmode="numeric" data-bind="f.v" value="' + esc(f.v) + '"></label><label class="field">거리 (km, 선택)<input class="inp num-mid" type="number" inputmode="decimal" step="0.1" data-bind="f.km" value="' + esc(f.km) + '"></label></div>';
     else inner += '<div class="grid2"><label class="field">' + (f.metric === 'sec' ? '버틴 시간 (초)' : '횟수 (회)') + '<input class="inp num-mid" type="number" inputmode="numeric" data-bind="f.v" value="' + esc(f.v) + '"></label><label class="field">세트<input class="inp num-mid" type="number" inputmode="numeric" data-bind="f.sets" value="' + esc(f.sets) + '"></label></div>';
-    inner += '<span class="sub small">숫자는 비워 둬도 저장돼요. 계획에 없는 운동은 ‘추가’로 표시되고 달성률에는 들어가지 않아요.</span><button class="big-btn" data-act="exAddSave">저장</button>' + (m.id ? '<button class="ghost-btn" data-act="exAddDel">이 기록 지우기</button>' : '') + '<button class="link-btn" data-act="closeModal">닫기</button>';
+    inner += '<span class="sub small">숫자는 비워 둬도 저장돼요. 쉬는 날 한 운동은 그 주에 못 한 계획일을 대신해 달성률에 반영돼요.</span><button class="big-btn" data-act="exAddSave">저장</button>' + (m.id ? '<button class="ghost-btn" data-act="exAddDel">이 기록 지우기</button>' : '') + '<button class="link-btn" data-act="closeModal">닫기</button>';
   } else if (m.type === 'skip') {
     inner = '<h3>오늘 운동 건너뛰기</h3><div class="tags">' + SKIP_REASONS.map(r => '<button class="tag' + (UI.form.reason === r ? ' on' : '') + '" data-act="skipReason" data-arg="' + r + '">' + r + '</button>').join('') + '</div><label class="field">메모 (선택)<input class="inp" type="text" data-bind="f.note" value="' + esc(UI.form.note) + '" placeholder="예: 러닝만 하고 쉼"></label><button class="big-btn" data-act="skipSave">저장</button>' + (exLogFor(m.ds).skip ? '<button class="ghost-btn" data-act="skipClear">건너뜀 취소</button>' : '') + '<button class="link-btn" data-act="closeModal">닫기</button>';
   } else if (m.type === 'weight') {
