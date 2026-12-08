@@ -2,7 +2,7 @@
 'use strict';
 
 const KEY = 'hc-data-v1';
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 const DOW = ['일', '월', '화', '수', '목', '금', '토'];
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
 const BP_TAGS = ['기상 후', '복용 전', '운동 후', '자기 전', '기타'];
@@ -139,7 +139,7 @@ const UI = {
   statsView: 'week', weekOff: 0, monthOff: 0,
   bp: null, progEdit: null, showVersions: false,
   modal: null, form: {}, toast: null, persisted: null,
-  backupCycleDraft: null, restoreData: null, reportMode: 'recent', reportMonthOff: 0
+  backupCycleDraft: null, restoreData: null, reportMode: 'recent', reportMonthOff: 0, exOff: 0
 };
 function newBpDraft() {
   const h = new Date().getHours();
@@ -360,7 +360,7 @@ function viewToday() {
   }
   if (F('medCheck')) h += medCard();
   h += bpCard();
-  h += exCard(todayStr());
+  h += exCard(ymd(addDays(new Date(), UI.exOff)));
   if (F('weight')) h += weightCard();
   h += weekCard();
   return '<main class="page">' + h + '</main>';
@@ -393,12 +393,18 @@ function bpCard() {
   const meta = last ? whenLabel(last.ts) + (last.tag && F('bpTag') ? ' · ' + esc(last.tag) : '') : '';
   return card('<div class="row-between"><span class="card-title">혈압</span><span class="sub">' + meta + '</span></div>' + mid + '<a class="big-btn" href="#record">' + IC.plus + ' 혈압 기록하기</a>');
 }
+function exHead(ds, right) {
+  const isToday = ds === todayStr(), d = parseYmd(ds);
+  const title = isToday ? '오늘 운동' : (d.getMonth() + 1) + '/' + d.getDate() + ' (' + DOW[d.getDay()] + ') 운동';
+  return '<div class="row-center" style="gap:4px"><button class="back-btn" style="width:40px" data-act="exDay" data-arg="-1" aria-label="전날 운동 보기">' + IC.chevL + '</button><span class="card-title" style="flex:1">' + title + '</span><span class="sub">' + right + '</span><button class="back-btn" style="width:40px' + (isToday ? ';opacity:.25' : '') + '" data-act="exDay" data-arg="1" aria-label="다음 날 운동 보기"' + (isToday ? ' disabled' : '') + '>' + IC.chevR + '</button></div>' +
+    (isToday ? '' : '<div class="row-center info-box" style="padding:8px 12px"><span>지난 날짜를 기록하고 있어요</span><button class="link-btn" data-act="exDay" data-arg="today">오늘로</button></div>');
+}
 function exCard(ds) {
   const items = planFor(ds), log = exLogFor(ds), extra = log.extra || [];
   const addBtn = '<button class="dash-btn" data-act="exAddOpen" data-arg="' + ds + '">+ ' + (items.length ? '다른 운동도 했어요' : '운동 기록하기') + '</button>';
   const extraRows = extra.map(x => '<button type="button" class="ex-row" data-act="exExtraOpen" data-arg="' + ds + '|' + x.id + '">' + exIcon(x, true) + '<span class="ex-text"><span class="ex-name">' + esc(x.name) + ' <span class="chip" style="font-size:.72rem;padding:2px 8px;vertical-align:2px">추가</span></span><span class="sub">' + esc(resultText(x, x)) + '</span></span></button>').join('');
   if (!items.length) {
-    return card('<div class="row-between"><span class="card-title">오늘 운동</span>' + (extra.length ? '<span class="sub">' + extra.length + '개 기록</span>' : '<a class="sub" href="#program">프로그램</a>') + '</div>' + (extra.length ? '' : '<div class="empty" style="font-size:1.05rem">오늘은 쉬는 날이에요. 운동했다면 기록해 두세요.</div>') + extraRows + addBtn);
+    return card(exHead(ds, extra.length ? extra.length + '개 기록' : '쉬는 날') + (extra.length ? '' : '<div class="empty" style="font-size:1.05rem">쉬는 날이에요. 운동했다면 기록해 두세요.</div>') + extraRows + addBtn);
   }
   const done = items.filter(it => log.items[it.name] && log.items[it.name].done).length;
   let rows = items.map((it, i) => {
@@ -408,8 +414,28 @@ function exCard(ds) {
   }).join('');
   let foot = '';
   if (log.skip) foot += '<div class="warn-box"><b>건너뜀 · ' + esc(log.skip) + '</b>' + (log.note ? '<span class="sub">' + esc(log.note) + '</span>' : '') + '</div>';
-  if (F('exPartial') && done < items.length) foot += '<button class="ghost-btn" data-act="exSkip" data-arg="' + ds + '">' + (log.skip ? '사유 수정' : '오늘 건너뛰기 · 메모') + '</button>';
-  return card('<div class="row-between"><span class="card-title">오늘 운동</span><span class="sub">' + done + ' / ' + items.length + ' 완료</span></div>' + rows + extraRows + foot + addBtn);
+  if (F('exPartial') && done < items.length) foot += '<button class="ghost-btn" data-act="exSkip" data-arg="' + ds + '">' + (log.skip ? '사유 수정' : '건너뛰기 · 메모') + '</button>';
+  return card(exHead(ds, done + ' / ' + items.length + ' 완료') + rows + extraRows + foot + addBtn);
+}
+/* 운동 기록을 그 날짜에 넣어요. 그 날 계획에 같은 운동이 있으면 계획 항목으로, 없으면 추가 운동으로. */
+function putExRecord(ds, meta, rec) {
+  const l = D.exLog[ds] = D.exLog[ds] || { items: {}, skip: '' };
+  l.items = l.items || {};
+  if (planFor(ds).some(it => it.name === meta.name)) {
+    l.items[meta.name] = { done: true, v: rec.v, km: rec.km, sets: rec.sets };
+    l.skip = '';
+  } else {
+    l.extra = l.extra || [];
+    const x = { id: rec.id || uid(), name: meta.name, metric: meta.metric, done: true, v: rec.v, km: rec.km, sets: rec.sets };
+    if (meta.metric === 'min') x.dist = true;
+    if (meta.icon) x.icon = meta.icon;
+    const i = l.extra.findIndex(e => e.id === x.id);
+    if (i >= 0) l.extra[i] = x; else l.extra.push(x);
+  }
+}
+function afterMove(from, to) {
+  if (from !== to) { UI.exOff = -daysBetween(to, todayStr()); toast(fmtMD(parseYmd(to)) + '로 옮겼어요'); }
+  else toast('운동을 기록했어요');
 }
 function knownExercises() {
   const map = {};
@@ -747,22 +773,23 @@ function modalHtml() {
   let inner = '';
   if (m.type === 'ex') {
     const it = m.item, f = UI.form;
-    inner = '<h3>' + esc(it.name) + '</h3><div class="sub">' + fmtKDate(parseYmd(m.ds)) + ' · ' + esc(goalText(it)) + '</div>';
+    inner = '<h3>' + esc(it.name) + '</h3><div class="sub">' + esc(goalText(it)) + '</div>';
     if (it.metric === 'min') inner += '<div class="grid2"><label class="field">운동 시간 (분)<input class="inp num-mid" type="number" inputmode="numeric" data-bind="f.v" value="' + esc(f.v) + '"></label>' + (it.dist ? '<label class="field">거리 (km)<input class="inp num-mid" type="number" inputmode="decimal" step="0.1" data-bind="f.km" value="' + esc(f.km) + '"></label>' : '') + '</div>';
     if (it.metric === 'sec') inner += '<div class="grid2"><label class="field">버틴 시간 (초)<input class="inp num-mid" type="number" inputmode="numeric" data-bind="f.v" value="' + esc(f.v) + '"></label><label class="field">세트<input class="inp num-mid" type="number" inputmode="numeric" data-bind="f.sets" value="' + esc(f.sets) + '"></label></div><span class="sub small">세트마다 버틴 시간이 다르면 평균이나 가장 긴 시간을 적어 주세요.</span>';
     if (it.metric === 'reps') inner += '<div class="grid2"><label class="field">횟수 (회)<input class="inp num-mid" type="number" inputmode="numeric" data-bind="f.v" value="' + esc(f.v) + '"></label><label class="field">세트<input class="inp num-mid" type="number" inputmode="numeric" data-bind="f.sets" value="' + esc(f.sets) + '"></label></div>';
-    inner += '<span class="sub small">숫자는 비워 둬도 완료로 저장돼요.</span><button class="big-btn" data-act="exSave">완료로 저장</button>' + (m.existing ? '<button class="ghost-btn" data-act="exClear">완료 취소</button>' : '') + '<button class="link-btn" data-act="closeModal">닫기</button>';
+    inner += '<label class="field">운동한 날짜<input class="inp" type="date" max="' + todayStr() + '" data-bind="f.date" value="' + esc(f.date) + '"></label><span class="sub small">날짜를 바꾸면 그 날로 기록이 옮겨져요.</span>' + '<span class="sub small">숫자는 비워 둬도 완료로 저장돼요.</span><button class="big-btn" data-act="exSave">' + (m.existing ? '수정 저장' : '완료로 저장') + '</button>' + (m.existing ? '<button class="ghost-btn" data-act="exClear">이 기록 지우기</button>' : '') + '<button class="link-btn" data-act="closeModal">닫기</button>';
   } else if (m.type === 'exAdd') {
     const f = UI.form, known = knownExercises();
-    inner = '<h3>' + (m.id ? '추가 운동 수정' : '운동 기록') + '</h3><div class="sub">' + fmtKDate(parseYmd(m.ds)) + '</div>';
+    inner = '<h3>' + (m.id ? '운동 기록 수정' : '운동 기록') + '</h3>';
     if (known.length) inner += '<div class="field">운동 고르기<div class="tags">' + known.map((k, i) => '<button type="button" class="tag' + (f.name === k.name ? ' on' : '') + '" data-act="exPick" data-arg="' + i + '">' + esc(k.name) + '</button>').join('') + '</div></div>';
     inner += '<label class="field">운동 이름<input class="inp" type="text" data-bind="f.name" value="' + esc(f.name) + '" placeholder="예: 걷기, 자전거, 등산"></label>';
     inner += '<div class="field">기록 단위<div class="seg" role="group" aria-label="기록 단위">' + [['min', '시간(분)'], ['sec', '버티기(초)'], ['reps', '횟수(회)']].map(u => '<button type="button" class="' + (f.metric === u[0] ? 'on' : '') + '" aria-pressed="' + (f.metric === u[0]) + '" data-act="exMetric" data-arg="' + u[0] + '">' + u[1] + '</button>').join('') + '</div></div>';
     if (f.metric === 'min') inner += '<div class="grid2"><label class="field">운동 시간 (분)<input class="inp num-mid" type="number" inputmode="numeric" data-bind="f.v" value="' + esc(f.v) + '"></label><label class="field">거리 (km, 선택)<input class="inp num-mid" type="number" inputmode="decimal" step="0.1" data-bind="f.km" value="' + esc(f.km) + '"></label></div>';
     else inner += '<div class="grid2"><label class="field">' + (f.metric === 'sec' ? '버틴 시간 (초)' : '횟수 (회)') + '<input class="inp num-mid" type="number" inputmode="numeric" data-bind="f.v" value="' + esc(f.v) + '"></label><label class="field">세트<input class="inp num-mid" type="number" inputmode="numeric" data-bind="f.sets" value="' + esc(f.sets) + '"></label></div>';
+    inner += '<label class="field">운동한 날짜<input class="inp" type="date" max="' + todayStr() + '" data-bind="f.date" value="' + esc(f.date) + '"></label><span class="sub small">날짜를 바꾸면 그 날로 기록이 옮겨져요.</span>';
     inner += '<span class="sub small">숫자는 비워 둬도 저장돼요. 쉬는 날 한 운동은 그 주에 못 한 계획일을 대신해 달성률에 반영돼요.</span><button class="big-btn" data-act="exAddSave">저장</button>' + (m.id ? '<button class="ghost-btn" data-act="exAddDel">이 기록 지우기</button>' : '') + '<button class="link-btn" data-act="closeModal">닫기</button>';
   } else if (m.type === 'skip') {
-    inner = '<h3>오늘 운동 건너뛰기</h3><div class="tags">' + SKIP_REASONS.map(r => '<button class="tag' + (UI.form.reason === r ? ' on' : '') + '" data-act="skipReason" data-arg="' + r + '">' + r + '</button>').join('') + '</div><label class="field">메모 (선택)<input class="inp" type="text" data-bind="f.note" value="' + esc(UI.form.note) + '" placeholder="예: 러닝만 하고 쉼"></label><button class="big-btn" data-act="skipSave">저장</button>' + (exLogFor(m.ds).skip ? '<button class="ghost-btn" data-act="skipClear">건너뜀 취소</button>' : '') + '<button class="link-btn" data-act="closeModal">닫기</button>';
+    inner = '<h3>운동 건너뛰기</h3><div class="sub">' + fmtKDate(parseYmd(m.ds)) + '</div><div class="tags">' + SKIP_REASONS.map(r => '<button class="tag' + (UI.form.reason === r ? ' on' : '') + '" data-act="skipReason" data-arg="' + r + '">' + r + '</button>').join('') + '</div><label class="field">메모 (선택)<input class="inp" type="text" data-bind="f.note" value="' + esc(UI.form.note) + '" placeholder="예: 러닝만 하고 쉼"></label><button class="big-btn" data-act="skipSave">저장</button>' + (exLogFor(m.ds).skip ? '<button class="ghost-btn" data-act="skipClear">건너뜀 취소</button>' : '') + '<button class="link-btn" data-act="closeModal">닫기</button>';
   } else if (m.type === 'weight') {
     inner = '<h3>체중 기록</h3><label class="field">오늘 체중 (kg)<input class="inp num-input" type="number" inputmode="decimal" step="0.1" data-bind="f.kg" value="' + esc(UI.form.kg) + '"></label><button class="big-btn" data-act="weightSave">저장</button><button class="link-btn" data-act="closeModal">닫기</button>';
   } else if (m.type === 'confirm') {
@@ -870,19 +897,22 @@ const ACT = {
       if (r && r.done) delete l.items[it.name]; else { l.items[it.name] = { done: true }; l.skip = ''; }
       save(); render(); return;
     }
-    UI.form = { v: r && r.v != null ? r.v : (it.goal != null && it.metric !== 'reps' ? it.goal : (it.metric === 'reps' && it.goal != null ? it.goal : '')), km: r && r.km != null ? r.km : '', sets: r && r.sets != null ? r.sets : (it.sets != null ? it.sets : '') };
+    UI.form = { v: r && r.v != null ? r.v : (it.goal != null && it.metric !== 'reps' ? it.goal : (it.metric === 'reps' && it.goal != null ? it.goal : '')), km: r && r.km != null ? r.km : '', sets: r && r.sets != null ? r.sets : (it.sets != null ? it.sets : ''), date: ds };
     openModal({ type: 'ex', ds: ds, item: it, existing: !!(r && r.done) });
   },
   exSave: () => {
-    const m = UI.modal, l = D.exLog[m.ds] = D.exLog[m.ds] || { items: {}, skip: '' };
-    l.items[m.item.name] = { done: true, v: num(UI.form.v), km: m.item.dist ? num(UI.form.km) : null, sets: m.item.metric === 'reps' || m.item.metric === 'sec' ? num(UI.form.sets) : null };
-    l.skip = ''; save(); UI.modal = null; toast('운동을 기록했어요');
+    const m = UI.modal, it = m.item, target = UI.form.date || m.ds;
+    if (target > todayStr()) { toast('오늘 이후 날짜에는 기록할 수 없어요'); return; }
+    if (target !== m.ds && D.exLog[m.ds]) delete D.exLog[m.ds].items[it.name];
+    putExRecord(target, { name: it.name, metric: it.metric, icon: it.icon }, { v: num(UI.form.v), km: it.metric === 'min' ? num(UI.form.km) : null, sets: it.metric === 'reps' || it.metric === 'sec' ? num(UI.form.sets) : null });
+    save(); UI.modal = null; afterMove(m.ds, target);
   },
   exClear: () => { const m = UI.modal; if (D.exLog[m.ds]) delete D.exLog[m.ds].items[m.item.name]; save(); closeModal(); },
-  exAddOpen: a => { UI.form = { name: '', metric: 'min', v: '', km: '', sets: '', icon: '' }; openModal({ type: 'exAdd', ds: a }); },
+  exDay: a => { UI.exOff = a === 'today' ? 0 : Math.min(0, UI.exOff + Number(a)); render(); },
+  exAddOpen: a => { UI.form = { name: '', metric: 'min', v: '', km: '', sets: '', icon: '', date: a }; openModal({ type: 'exAdd', ds: a }); },
   exExtraOpen: a => {
     const p = a.split('|'), x = (exLogFor(p[0]).extra || []).find(e => e.id === p[1]); if (!x) return;
-    UI.form = { name: x.name, metric: x.metric, v: x.v == null ? '' : x.v, km: x.km == null ? '' : x.km, sets: x.sets == null ? '' : x.sets, icon: x.icon || '' };
+    UI.form = { name: x.name, metric: x.metric, v: x.v == null ? '' : x.v, km: x.km == null ? '' : x.km, sets: x.sets == null ? '' : x.sets, icon: x.icon || '', date: p[0] };
     openModal({ type: 'exAdd', ds: p[0], id: x.id });
   },
   exPick: a => {
@@ -896,14 +926,11 @@ const ACT = {
   exAddSave: () => {
     const f = UI.form, m = UI.modal, name = String(f.name || '').trim();
     if (!name) { toast('운동 이름을 입력하거나 골라 주세요'); return; }
-    const l = D.exLog[m.ds] = D.exLog[m.ds] || { items: {}, skip: '' };
-    l.extra = l.extra || [];
-    const rec = { id: m.id || uid(), name: name, metric: f.metric, done: true, v: num(f.v), km: f.metric === 'min' ? num(f.km) : null, sets: f.metric !== 'min' ? num(f.sets) : null };
-    if (f.metric === 'min') rec.dist = true;
-    if (f.icon) rec.icon = f.icon;
-    const i = l.extra.findIndex(e => e.id === rec.id);
-    if (i >= 0) l.extra[i] = rec; else l.extra.push(rec);
-    save(); UI.modal = null; toast('운동을 기록했어요');
+    const target = f.date || m.ds;
+    if (target > todayStr()) { toast('오늘 이후 날짜에는 기록할 수 없어요'); return; }
+    if (m.id && D.exLog[m.ds] && D.exLog[m.ds].extra) D.exLog[m.ds].extra = D.exLog[m.ds].extra.filter(e => e.id !== m.id);
+    putExRecord(target, { name: name, metric: f.metric, icon: f.icon }, { id: m.id, v: num(f.v), km: f.metric === 'min' ? num(f.km) : null, sets: f.metric !== 'min' ? num(f.sets) : null });
+    save(); UI.modal = null; afterMove(m.ds, target);
   },
   exAddDel: () => { const m = UI.modal, l = D.exLog[m.ds]; if (l && l.extra) l.extra = l.extra.filter(e => e.id !== m.id); save(); closeModal(); },
   exSkip: a => { const l = exLogFor(a); UI.form = { reason: l.skip || '', note: l.note || '' }; openModal({ type: 'skip', ds: a }); },
